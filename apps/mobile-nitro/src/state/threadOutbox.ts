@@ -214,23 +214,29 @@ function publishOutbox(chats: ReadonlyArray<QueuedNewChat>) {
   appAtomRegistry.set(threadOutboxAtom, chats);
 }
 
-function setOutbox(chats: ReadonlyArray<QueuedNewChat>): Promise<void> {
-  publishOutbox(chats);
+function updateOutbox(
+  change: (chats: ReadonlyArray<QueuedNewChat>) => ReadonlyArray<QueuedNewChat>,
+): Promise<void> {
   writes = writes
     .catch(() => undefined)
-    .then(() => t3Platform().writeCacheFile(OUTBOX_FILE, encodeFile({ chats })));
+    .then(async () => {
+      const chats = change(readOutbox());
+      await t3Platform().writeCacheFile(OUTBOX_FILE, encodeFile({ chats }));
+      publishOutbox(chats);
+    });
   return writes;
 }
 
 const readOutbox = () => appAtomRegistry.get(threadOutboxAtom);
 
 function replaceChat(messageId: MessageId, change: (chat: QueuedNewChat) => QueuedNewChat | null) {
-  const chats = readOutbox().flatMap((chat) => {
-    if (chat.messageId !== messageId) return [chat];
-    const next = change(chat);
-    return next === null ? [] : [next];
-  });
-  return setOutbox(chats);
+  return updateOutbox((chats) =>
+    chats.flatMap((chat) => {
+      if (chat.messageId !== messageId) return [chat];
+      const next = change(chat);
+      return next === null ? [] : [next];
+    }),
+  );
 }
 
 const attempts = new Map<MessageId, number>();
@@ -285,9 +291,8 @@ function pruneDelivered() {
   }
 }
 
-function finish(chat: QueuedNewChat) {
+async function finish(chat: QueuedNewChat) {
   attempts.delete(chat.messageId);
-  discardAttachmentFiles(chat.attachments);
   const { environmentId, threadId, messageId, text, createdAt, attachments } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
     ...appAtomRegistry.get(deliveredChatsAtom),
@@ -298,7 +303,8 @@ function finish(chat: QueuedNewChat) {
     pruneDelivered,
   );
   pruneDelivered();
-  return replaceChat(chat.messageId, () => null);
+  await replaceChat(chat.messageId, () => null);
+  discardAttachmentFiles(chat.attachments);
 }
 
 function scheduleRetry(chat: QueuedNewChat) {
@@ -494,9 +500,8 @@ export function startThreadOutbox(): Promise<void> {
  */
 export async function enqueueNewChat(chat: QueuedNewChat): Promise<{ readonly queued: boolean }> {
   await startThreadOutbox();
-  const queued = !readEnvironmentReady(chat.environmentId);
-  await setOutbox([...readOutbox(), chat]);
-  return { queued };
+  await updateOutbox((chats) => [...chats, chat]);
+  return { queued: !readEnvironmentReady(chat.environmentId) };
 }
 
 /** Sends a refused chat again. */

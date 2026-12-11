@@ -2,13 +2,17 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const { enqueueNewChat } = vi.hoisted(() => ({
+const { enqueueNewChat, restoreReviewComments } = vi.hoisted(() => ({
   enqueueNewChat: vi.fn(async (_chat: { readonly pullRequestReference?: string }) => ({
     queued: true,
   })),
+  restoreReviewComments: vi.fn(),
 }));
 
-vi.mock("../platform/native.ts", () => ({ randomUUID: () => "thread" }));
+vi.mock("../platform/native.ts", () => ({
+  randomUUID: () => "thread",
+  t3Platform: () => ({ readCacheFile: async () => undefined, writeCacheFile: async () => {} }),
+}));
 vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
@@ -20,7 +24,7 @@ vi.mock("./preferences.ts", () => ({
 }));
 vi.mock("./server.ts", () => ({ serverEnvironment: { configValueAtom: () => Atom.make(null) } }));
 vi.mock("./reviewComments.ts", () => ({
-  takeReviewComments: (_key: unknown, text: string) => ({ text, restore: () => {} }),
+  takeReviewComments: (_key: unknown, text: string) => ({ text, restore: restoreReviewComments }),
 }));
 vi.mock("./threadOutbox.ts", () => ({ enqueueNewChat }));
 vi.mock("./threads.ts", () => ({
@@ -38,6 +42,7 @@ import {
   startNewChat,
   updateNewChat,
 } from "./newChat.ts";
+import { readComposerDraft, setComposerDraftText } from "./composerDrafts.ts";
 import { appAtomRegistry } from "./registry.ts";
 
 const pullRequestReference = "https://github.com/acme/repo/pull/123";
@@ -85,4 +90,17 @@ it("drops the pull request when the project cannot take a worktree", async () =>
   await send({ isGitRepo: false });
   expect(enqueueNewChat.mock.calls[0]?.[0]).toMatchObject({ workspaceMode: "local" });
   expect(enqueueNewChat.mock.calls[0]?.[0].pullRequestReference).toBeUndefined();
+});
+
+it("keeps the draft and review comments available when the local outbox write fails", async () => {
+  const draftKey = "env:thread";
+  setComposerDraftText(draftKey, "hello");
+  enqueueNewChat.mockRejectedValueOnce(new Error("disk full"));
+
+  await expect(send()).resolves.toEqual({ failure: "disk full" });
+  expect(readComposerDraft(draftKey).text).toBe("hello");
+  expect(restoreReviewComments).toHaveBeenCalledOnce();
+
+  await expect(send()).resolves.toEqual({ failure: null, queued: true });
+  expect(readComposerDraft(draftKey).text).toBe("");
 });

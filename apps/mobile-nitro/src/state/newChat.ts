@@ -1,4 +1,5 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import {
@@ -24,6 +25,7 @@ import { armLiveActivityForLocalWork } from "../features/notifications/pushRegis
 import { m as mNow } from "../i18n/messages.ts";
 import { randomUUID } from "../platform/native.ts";
 import type { DraftAttachment } from "./composerAttachments.ts";
+import { clearComposerDraft } from "./composerDrafts.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { readPreferences, savePreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -234,7 +236,8 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
-  const chips = takeReviewComments({ environmentId, threadId: draft.threadId }, text);
+  const ref = { environmentId, threadId: draft.threadId };
+  const chips = takeReviewComments(ref, text);
   const records = [...(input.mentions?.records ?? []), ...(chips.context?.records ?? [])];
   const title = deriveThreadTitleSeed(
     {
@@ -271,7 +274,14 @@ export async function startNewChat(input: {
       ? { repositories: draft.repositories }
       : {}),
     createdAt: new Date().toISOString(),
-  });
+  }).catch((error: unknown) => ({
+    failure: error instanceof Error ? error.message : String(error),
+  }));
+  if ("failure" in outcome) {
+    chips.restore();
+    return outcome;
+  }
+  clearComposerDraft(scopedThreadKey(ref));
   armLiveActivityForLocalWork({
     environmentId,
     threadTitle: title,

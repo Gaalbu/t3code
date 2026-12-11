@@ -940,24 +940,16 @@ export function Composer(props: {
     const context: OrchestrationMessageContext | undefined =
       records.length > 0 ? { version: 1, records } : undefined;
     if (props.onSend) {
-      // The text stays until the receiver leaves this screen; the thread's composer reads the
-      // stored draft, so only that clears. Held until it answers, so a running upload finishes.
-      clearComposerDraft(composerKey);
       setHandingOff(true);
-      const failure = await props.onSend(text, sending, context).catch((error: unknown) => {
-        // A failed save may follow the chat's queueing, so the text is not restored as a draft.
-        setHandingOff(false);
-        release();
-        setError(error instanceof Error ? error.message : String(error));
-        return undefined;
-      });
-      if (failure === undefined) return;
+      const failure = await props
+        .onSend(text, sending, context)
+        .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
       if (failure === null) {
         release();
         return;
       }
       setHandingOff(false);
-      settle(failure);
+      settle(failure, false);
       return;
     }
     clearDraft();
